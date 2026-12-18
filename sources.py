@@ -14,7 +14,9 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import random
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,17 +98,28 @@ class ForestryGovCn:
     list_page = "https://www.forestry.gov.cn/hdly.jhtml"
 
     def fetch_page(self, page: int, sess: requests.Session) -> PageResult:
-        params = {"page": page, "size": self.page_size, "orderBy": 3}
-        payload, base = None, None
-        last_err = None
-        for base in self.bases:                                   # 备通道
-            try:
-                r = sess.get(base + self.api_path, params=params, timeout=20)
-                r.raise_for_status()
-                payload = r.json()
+        payload, last_err = None, None
+        # 站方 WAF 会间歇性 502（尤其连续翻页时），这里做页级重试：
+        # 第 1 次带 orderBy，之后去掉 orderBy 再试，每轮之间指数退避。
+        for attempt in range(4):
+            params = {"page": page, "size": self.page_size}
+            if attempt == 0:
+                params["orderBy"] = 3
+            for base in self.bases:                               # 备通道
+                try:
+                    r = sess.get(base + self.api_path, params=params, timeout=20)
+                    r.raise_for_status()
+                    payload = r.json()
+                    break
+                except Exception as e:                            # noqa: BLE001
+                    last_err = e
+            if payload is not None:
                 break
-            except Exception as e:                                # noqa: BLE001
-                last_err = e
+            if attempt < 3:
+                wait = 3 * (2 ** attempt) + random.random() * 2
+                print(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}]  … {self.name} 第 {page} 页"
+                      f"第 {attempt + 1} 次失败，{wait:.1f}s 后重试：{last_err}", flush=True)
+                time.sleep(wait)
         if payload is None:
             try:                                                  # 兜底通道
                 return self._html_fallback(sess)
