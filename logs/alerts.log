@@ -1,0 +1,1 @@
+[2026-12-18 15:04:19]   ! 国家林业和草原局 第 5 页失败：国家林业和草原局 接口与兜底解析均失败: HTTPSConnectionPool(host='www.forestry.gov.cn', port=443): Max retries exceeded with url: /letter/page?page=5&size=20&orderBy=3 (Caused by ResponseError('too many 502 error responses'))
