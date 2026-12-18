@@ -219,7 +219,8 @@ def backfill_replies(conn: sqlite3.Connection, sess: requests.Session,
 
 def crawl_source(conn, src, sess, *, full: bool, max_pages: int | None,
                  delay: float = 0.6) -> dict:
-    stats = {"pages": 0, "fetched": 0, "inserted": 0, "updated": 0, "ok": False, "note": ""}
+    stats = {"pages": 0, "fetched": 0, "inserted": 0, "updated": 0,
+             "ok": False, "note": "", "page_errors": 0}
     page, total_pages = 1, 1
     seen_on_run: set[str] = set()
     consecutive_known = 0
@@ -229,6 +230,7 @@ def crawl_source(conn, src, sess, *, full: bool, max_pages: int | None,
             res = src.fetch_page(page, sess)
         except Exception as e:                                    # noqa: BLE001
             stats["note"] = f"page {page} 失败: {e}"
+            stats["page_errors"] += 1
             log(f"  ! {src.name} 第 {page} 页失败：{e}", alert=True)
             break
         total_pages = res.total_pages or total_pages
@@ -257,7 +259,8 @@ def crawl_source(conn, src, sess, *, full: bool, max_pages: int | None,
         time.sleep(delay + random.random() * 0.4)
 
     conn.commit()
-    stats["ok"] = stats["fetched"] > 0
+    # 抓到数据但中途有页失败 = 本轮数据不完整，同样按失败处理（会告警并退出码 2）
+    stats["ok"] = stats["fetched"] > 0 and stats["page_errors"] == 0
     log(f"  = {src.name}: {stats['pages']} 页 / {stats['fetched']} 条 / 新增 {stats['inserted']} / 更新 {stats['updated']}")
     return stats
 
