@@ -34,7 +34,8 @@ jobs:
         id: collect
         continue-on-error: true
         run: |
-          python3 collector.py --backfill
+          # 每日走全量重扫（约 115 个请求 / 3 分钟），保证不会因为“增量早停”漏掉历史页
+          python3 collector.py --full --backfill
           python3 render_html.py
 
       - name: 提交增量数据与报表
