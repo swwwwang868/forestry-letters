@@ -22,19 +22,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - run: pip install -r requirements.txt
+      # 不自带 setup-python：这台 runner 本身就有 Python 3.12，
+      # 而从 GitHub 下载 python-versions 在这条网络里极慢，会卡住。
+      - name: 环境检查 + 装依赖
+        run: |
+          python3 -V
+          python3 -m pip install -q -r requirements.txt
 
       # 采集失败也继续往下走，先把已抓到的部分提交掉，最后再让任务标红告警
       - name: 运行采集（含补齐官方答复、生成网页）
         id: collect
         continue-on-error: true
         run: |
-          python collector.py --backfill
-          python render_html.py
+          python3 collector.py --backfill
+          python3 render_html.py
 
       - name: 提交增量数据与报表
         run: |
