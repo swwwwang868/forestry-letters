@@ -8,19 +8,16 @@ on:
 permissions:
   contents: write
 
-# 说明：GitHub 自带的 ubuntu-latest 跑在美国机房，两个政务站点会拦境外 IP
-# （国家林草局返回 502，陕西站直接连接不可达）。因此这里把运行机器做成可切换的：
-#   仓库 Settings → Secrets and variables → Actions → Variables 新建变量
-#   RUNNER_LABEL = self-hosted   → 用自建的国内 runner 跑
-#   不建这个变量                → 用 GitHub 托管机器跑（境外，通常抓不到数据）
-# 自建 runner 的安装步骤见 README「让 Actions 真正抓得到数据」一节。
+# 说明：GitHub 托管机器在美国机房，两个政务站点会拦境外 IP（国家林草局返回 502，
+# 陕西站连接不可达）。所以任务固定跑在自建 runner 上——就是那台能访问两站的云主机，
+# 注册名 doubao-vm，标签 self-hosted / Linux / X64 / doubao-vm。
 concurrency:
   group: collect-letters
   cancel-in-progress: false
 
 jobs:
   collect:
-    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    runs-on: self-hosted
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
