@@ -8,23 +8,51 @@ on:
 permissions:
   contents: write
 
+# 说明：GitHub 自带的 ubuntu-latest 跑在美国机房，两个政务站点会拦境外 IP
+# （国家林草局返回 502，陕西站直接连接不可达）。因此这里把运行机器做成可切换的：
+#   仓库 Settings → Secrets and variables → Actions → Variables 新建变量
+#   RUNNER_LABEL = self-hosted   → 用自建的国内 runner 跑
+#   不建这个变量                → 用 GitHub 托管机器跑（境外，通常抓不到数据）
+# 自建 runner 的安装步骤见 README「让 Actions 真正抓得到数据」一节。
+concurrency:
+  group: collect-letters
+  cancel-in-progress: false
+
 jobs:
   collect:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
       - run: pip install -r requirements.txt
+
+      # 采集失败也继续往下走，先把已抓到的部分提交掉，最后再让任务标红告警
       - name: 运行采集（含补齐官方答复、生成网页）
+        id: collect
+        continue-on-error: true
         run: |
           python collector.py --backfill
           python render_html.py
+
       - name: 提交增量数据与报表
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A data output logs index.html
-          git diff --quiet --cached || git commit -m "chore(data): 每日采集 $(date +%F)"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore(data): 每日采集 $(date +%F)"
           git push
+
+      - name: 采集失败则标红告警
+        if: steps.collect.outcome == 'failure'
+        run: |
+          echo "::error::采集步骤失败，请看上方日志与 logs/alerts.log"
+          exit 1
