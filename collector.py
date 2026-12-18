@@ -120,9 +120,10 @@ def db() -> sqlite3.Connection:
     return conn
 
 
-def hash_of(it: Item) -> str:
+def hash_of(it: Item, content: str | None = None, reply: str | None = None) -> str:
     h = hashlib.sha256()
-    for part in (it.title, it.content, it.reply, it.status):
+    for part in (it.title, content if content is not None else it.content,
+                 reply if reply is not None else it.reply, it.status):
         h.update((part or "").encode("utf-8"))
     return h.hexdigest()[:16]
 
@@ -130,12 +131,13 @@ def hash_of(it: Item) -> str:
 def save(conn: sqlite3.Connection, it: Item) -> str:
     """返回 inserted / updated / unchanged。
 
-    列表接口拿到的正文、答复常常是空的，这种情况只更新标题/状态等列表级字段，
-    不能把详情接口已补全的内容清空。
+    列表接口给的是“标题+摘要”，正文与答复常年为空（陕西站尤其是），全量内容在详情接口。
+    所以任何一次空值都不允许覆盖库里已有的正文/答复，否则每轮全量重扫都会把
+    已经补全的答复清空、下一轮又要重新补 1282 条详情。
     """
     now = dt.datetime.now().isoformat(timespec="seconds")
     row = conn.execute(
-        "SELECT content_hash, title, status FROM letters WHERE source=? AND item_id=?",
+        "SELECT content_hash, title, status, content, reply FROM letters WHERE source=? AND item_id=?",
         (it.source, it.item_id)).fetchone()
 
     if row is None:
@@ -146,30 +148,21 @@ def save(conn: sqlite3.Connection, it: Item) -> str:
              it.content, it.reply, it.status, hash_of(it), now, now))
         return "inserted"
 
-    old_hash, old_title, old_status = row
-    if it.content or it.reply:                       # 详情级数据：整条覆盖
-        h = hash_of(it)
-        if h == old_hash:
-            conn.execute("UPDATE letters SET last_seen=? WHERE source=? AND item_id=?",
-                         (now, it.source, it.item_id))
-            return "unchanged"
-        conn.execute(
-            "UPDATE letters SET title=?,url=?,publish_date=?,dept=?,content=?,reply=?,status=?,"
-            "content_hash=?,last_seen=? WHERE source=? AND item_id=?",
-            (it.title, it.url, it.publish_date.isoformat(), it.dept, it.content, it.reply,
-             it.status, h, now, it.source, it.item_id))
-        return "updated"
+    old_hash, old_title, old_status, old_content, old_reply = row
+    new_content = it.content or old_content or ""       # 空值不覆盖已有内容
+    new_reply = it.reply or old_reply or ""
+    h = hash_of(it, new_content, new_reply)
 
-    if it.title == old_title and it.status == old_status:   # 列表级数据无变化
+    if h == old_hash:
         conn.execute("UPDATE letters SET last_seen=? WHERE source=? AND item_id=?",
                      (now, it.source, it.item_id))
         return "unchanged"
 
     conn.execute(
-        "UPDATE letters SET title=?,url=?,publish_date=?,dept=?,status=?,last_seen=? "
-        "WHERE source=? AND item_id=?",
-        (it.title, it.url, it.publish_date.isoformat(), it.dept, it.status, now,
-         it.source, it.item_id))
+        "UPDATE letters SET title=?,url=?,publish_date=?,dept=?,content=?,reply=?,status=?,"
+        "content_hash=?,last_seen=? WHERE source=? AND item_id=?",
+        (it.title, it.url, it.publish_date.isoformat(), it.dept, new_content, new_reply,
+         it.status, h, now, it.source, it.item_id))
     return "updated"
 
 
