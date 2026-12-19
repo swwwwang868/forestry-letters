@@ -193,6 +193,7 @@ a{color:inherit}
     </div>
     <div class="top-meta">
       <span>数据更新：<b>__UPDATED__</b></span>
+      <span>最近检查：<b id="chk">—</b></span>
       <span>收录：<b>__TOTAL__</b> 条</span>
     </div>
   </div>
@@ -283,7 +284,7 @@ const PAGE_SIZE = 30;
 let state = { src:'all', q:'', status:'all', order:'desc', page:1 };
 
 const $ = s => document.querySelector(s);
-const esc = s => String(s||'').replace(/[&<>\"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
+const esc = s => String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 function filtered(){
   const q = state.q.trim().toLowerCase();
@@ -406,10 +407,41 @@ $('#seg').addEventListener('click', e => {
 });
 
 render();
+
+// 最近检查时间放在独立的 status.json 里：每天只变这几百字节，
+// 网页本身（5MB）只有数据真的变化时才重新提交。
+fetch('data/status.json', {cache: 'no-store'})
+  .then(r => r.ok ? r.json() : null)
+  .then(s => { if (s && s.checked_at) $('#chk').textContent = s.checked_at; })
+  .catch(() => {});
 </script>
 </body>
 </html>
 """
+
+
+def last_change() -> str:
+    """数据最后一次真正发生变化的时间（没有变化记录时退回最早收录时间）。"""
+    conn = sqlite3.connect(DB)
+    row = conn.execute("SELECT MAX(ts) FROM run_log WHERE inserted>0 OR updated>0").fetchone()
+    if not row or not row[0]:
+        row = conn.execute("SELECT MAX(first_seen) FROM letters").fetchone()
+    conn.close()
+    ts = (row[0] or "")[:16].replace("T", " ")
+    return ts or dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def write_status(total: int, n1: int, n2: int) -> None:
+    """每天都会变的一点点内容写进 status.json（几百字节），避免为刷新时间提交 5MB 网页。"""
+    st = {
+        "checked_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "last_change": last_change(),
+        "total": total,
+        "by_source": {"国家林草局": n1, "陕西省林业局": n2},
+    }
+    p = ROOT / "data" / "status.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -425,9 +457,11 @@ def main() -> None:
             .replace("__N1__", f"{n1:,}")
             .replace("__N2__", f"{n2:,}")
             .replace("__LATEST__", max(dates))
-            .replace("__UPDATED__", dt.datetime.now().strftime("%Y-%m-%d %H:%M")))
+            .replace("__UPDATED__", last_change()))
     OUT.write_text(html, encoding="utf-8")
-    print(f"已生成 {OUT.name}（{OUT.stat().st_size / 1024:.0f} KB，{len(rows)} 条）")
+    write_status(len(rows), n1, n2)
+    print(f"已生成 {OUT.name}（{OUT.stat().st_size / 1024:.0f} KB，{len(rows)} 条），"
+          f"数据更新 {last_change()}，检查时间已写入 data/status.json")
 
 
 if __name__ == "__main__":

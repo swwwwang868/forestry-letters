@@ -131,7 +131,7 @@ def hash_of(it: Item, content: str | None = None, reply: str | None = None) -> s
 def save(conn: sqlite3.Connection, it: Item) -> str:
     """返回 inserted / updated / unchanged。
 
-    列表接口给的是“标题+摘要”，正文与答复常年为空（陕西站尤其是），全量内容在详情接口。
+    列表接口给的是"标题+摘要"，正文与答复常年为空（陕西站尤其是），全量内容在详情接口。
     所以任何一次空值都不允许覆盖库里已有的正文/答复，否则每轮全量重扫都会把
     已经补全的答复清空、下一轮又要重新补 1282 条详情。
     """
@@ -154,8 +154,7 @@ def save(conn: sqlite3.Connection, it: Item) -> str:
     h = hash_of(it, new_content, new_reply)
 
     if h == old_hash:
-        conn.execute("UPDATE letters SET last_seen=? WHERE source=? AND item_id=?",
-                     (now, it.source, it.item_id))
+        # 内容没变就不写库：保持 sqlite 文件字节稳定，避免每天产生一个 6MB 的提交
         return "unchanged"
 
     conn.execute(
@@ -271,7 +270,7 @@ def export(conn: sqlite3.Connection, day: str) -> tuple[Path, list[Path]]:
     df.insert(0, "序号", range(1, len(df) + 1))
 
     csvs = []
-    xlsx = OUT / f"林草互动留言_{day}.xlsx"
+    xlsx = OUT / "林草互动留言.xlsx"
     with pd.ExcelWriter(xlsx, engine="openpyxl") as w:
         df.to_excel(w, sheet_name="全部", index=False)
         for name, g in df.groupby("来源", sort=False):
@@ -292,10 +291,10 @@ def export(conn: sqlite3.Connection, day: str) -> tuple[Path, list[Path]]:
             ws.freeze_panes = "A2"
 
     for name, g in df.groupby("来源", sort=False):
-        p = OUT / f"{name}_互动留言_{day}.csv"
+        p = OUT / f"{name}_互动留言.csv"
         g.to_csv(p, index=False, encoding="utf-8-sig")
         csvs.append(p)
-    p = OUT / f"林草互动留言_全部_{day}.csv"
+    p = OUT / "林草互动留言_全部.csv"
     df.to_csv(p, index=False, encoding="utf-8-sig")
     csvs.append(p)
     return xlsx, csvs
@@ -318,7 +317,7 @@ def main() -> int:
     sess = build_session()
     log(f"===== 开始采集 {day} =====")
 
-    failures, results = [], []
+    failures, results, run_rows = [], [], []
     for src in SOURCES:
         log(f"-- {src.name}")
         try:
@@ -335,29 +334,42 @@ def main() -> int:
         results.append((src, st))
         if not st["ok"]:
             failures.append(src.name)
-        conn.execute("INSERT INTO run_log VALUES (?,?,?,?,?,?,?,?)",
-                     (dt.datetime.now().isoformat(timespec="seconds"), src.name,
-                      st["pages"], st["fetched"], st["inserted"], st["updated"],
-                      int(st["ok"]), st["note"]))
-    conn.commit()
+        run_rows.append((dt.datetime.now().isoformat(timespec="seconds"), src.name,
+                         st["pages"], st["fetched"], st["inserted"], st["updated"],
+                         int(st["ok"]), st["note"]))
 
+    bf_done = 0
     if args.backfill:
         log("-- 补齐官方答复（陕西站详情接口）")
         try:
-            backfill_replies(conn, sess, delay=0.35)
+            bf_done = backfill_replies(conn, sess, delay=0.35)
         except Exception as e:                                    # noqa: BLE001
             log(f"  ! 答复补全异常：{e}", alert=True)
+
+    # 日志表只在「真有变化」或「有失败」时落库，无变化的日子整个库保持字节不变，
+    # 这样工作流就不会每天提交一个 6MB 的 sqlite。
+    if bf_done:
+        run_rows.append((dt.datetime.now().isoformat(timespec="seconds"), "答复补全",
+                         0, 0, 0, bf_done, 1, ""))
+    changed = bool(bf_done) or any(r[4] or r[5] for r in run_rows) or any(not r[6] for r in run_rows)
+    if changed and run_rows:
+        conn.executemany("INSERT INTO run_log VALUES (?,?,?,?,?,?,?,?)", run_rows)
+        conn.commit()
 
     total = conn.execute("SELECT COUNT(*) FROM letters").fetchone()[0]
     log(f"库内合计 {total} 条")
 
+    # 全天无变化就不重新导出：报表里带生成时间戳，重导会让仓库多出 12MB 二进制差异
     if not args.no_export:
-        try:
-            xlsx, csvs = export(conn, day)
-            log(f"已导出：{xlsx.name} + {len(csvs)} 个 CSV")
-        except SystemExit as e:
-            log(str(e), alert=True)
-            failures.append("导出")
+        if not changed and (OUT / "林草互动留言.xlsx").exists():
+            log("数据无变化，沿用已有报表（未重新导出）")
+        else:
+            try:
+                xlsx, csvs = export(conn, day)
+                log(f"已导出：{xlsx.name} + {len(csvs)} 个 CSV")
+            except SystemExit as e:
+                log(str(e), alert=True)
+                failures.append("导出")
 
     if failures:
         # 有来源失败时不静默：写告警并用非 0 退出码让 cron / Actions 报警
