@@ -152,7 +152,8 @@ a{color:inherit}
       </div>
     </div>
     <div class="top-meta">
-      <span>数据更新：<b>2026-12-19 09:37</b></span>
+      <span>数据更新：<b>2026-12-18 15:41</b></span>
+      <span>最近检查：<b id="chk">—</b></span>
       <span>收录：<b>1,954</b> 条</span>
     </div>
   </div>
@@ -243,7 +244,7 @@ const PAGE_SIZE = 30;
 let state = { src:'all', q:'', status:'all', order:'desc', page:1 };
 
 const $ = s => document.querySelector(s);
-const esc = s => String(s||'').replace(/[&<>\"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
+const esc = s => String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 function filtered(){
   const q = state.q.trim().toLowerCase();
@@ -366,6 +367,13 @@ $('#seg').addEventListener('click', e => {
 });
 
 render();
+
+// 最近检查时间放在独立的 status.json 里：每天只变这几百字节，
+// 网页本身（5MB）只有数据真的变化时才重新提交。
+fetch('data/status.json', {cache: 'no-store'})
+  .then(r => r.ok ? r.json() : null)
+  .then(s => { if (s && s.checked_at) $('#chk').textContent = s.checked_at; })
+  .catch(() => {});
 </script>
 </body>
 </html>
